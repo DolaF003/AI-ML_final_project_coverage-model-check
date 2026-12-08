@@ -1,59 +1,86 @@
+import os
 import pandas as pd
 import streamlit as st
 
-st.set_page_config(page_title='Coverage Model Check', layout='wide')
+st.set_page_config(page_title='Coverage Tool Check', layout='wide')
 
 results = pd.read_csv('results.csv')
+results['found'] = (results['recall'] * 100).round(0)
+results['flagged'] = (results['fpr'] * 100).round(0)
 
-st.title('Does a coverage model work in a new region?')
-st.write('This model predicts who has public health coverage (like Medicaid) among adults under 65 '
-         'earning $30,000 or less, using 2018 Census survey data. Pick where it was trained and see '
-         'how it does at home, in the other region, and for each racial group.')
+tool_names = {'Gradient boosting': 'More accurate tool (gradient boosting)',
+              'Logistic regression': 'Simpler tool (logistic regression)'}
+
+st.title('Can a coverage prediction tool be reused in another region?')
+st.write('These tools guess whether a low-income adult (under 65, earning $30,000 or less) has public '
+         'health coverage like Medicaid. Agencies use tools like this to decide who to contact. '
+         'This page shows what happens when a tool built in one region is used somewhere else.')
+st.caption('"Found" = of every 100 people who really have coverage, how many the tool caught. '
+           '"Flagged by mistake" = of every 100 people without coverage, how many the tool wrongly marked as covered.')
 
 st.sidebar.header('Settings')
-train_region = st.sidebar.selectbox('Trained on', ['North', 'South'])
-model = st.sidebar.selectbox('Model', sorted(results['model'].unique(), reverse=True))
+built_on = st.sidebar.selectbox('Tool built on data from', ['North', 'South'])
+tool = st.sidebar.selectbox('Tool type', list(tool_names.keys()), format_func=lambda m: tool_names[m])
 st.sidebar.write('North: MI, MN, PA, WI')
 st.sidebar.write('South: GA, AL, LA, KY')
 
-other = 'South' if train_region == 'North' else 'North'
-view = results[(results['train_region'] == train_region) & (results['model'] == model)]
+other = 'South' if built_on == 'North' else 'North'
+view = results[(results['train_region'] == built_on) & (results['model'] == tool)]
 
-# overall numbers
+# overall
 overall = view[(view['state'] == 'All') & (view['race'] == 'All')].set_index('test_type')
 home = overall.loc['Same region']
 away = overall.loc['Other region']
 
-st.subheader('Overall: home vs ' + other)
+st.header(f'1. Built in the {built_on}, used in the {other}')
 c1, c2, c3 = st.columns(3)
-c1.metric('Accuracy in ' + other, f"{away['accuracy']:.3f}", f"{away['accuracy'] - home['accuracy']:+.3f} vs home")
-c2.metric('F1 in ' + other, f"{away['f1']:.3f}", f"{away['f1'] - home['f1']:+.3f} vs home")
-c3.metric('Recall in ' + other, f"{away['recall']:.3f}", f"{away['recall'] - home['recall']:+.3f} vs home")
+c1.metric(f'Right overall in the {other}', f"{away['accuracy'] * 100:.0f} of 100",
+          f"{(away['accuracy'] - home['accuracy']) * 100:+.0f} vs home", delta_color='off')
+c2.metric(f'Covered people found in the {other}', f"{away['found']:.0f} of 100",
+          f"{away['found'] - home['found']:+.0f} vs home")
+c3.metric(f'Flagged by mistake in the {other}', f"{away['flagged']:.0f} of 100",
+          f"{away['flagged'] - home['flagged']:+.0f} vs home", delta_color='inverse')
 
-# by race
-st.subheader('Recall by race')
-st.caption('Recall is the share of people who really have public coverage that the model finds.')
-race = view[(view['state'] == 'All') & (view['race'] != 'All')]
-recall_chart = race.pivot(index='race', columns='test_type', values='recall')[['Same region', 'Other region']]
-st.bar_chart(recall_chart, stack=False)
+st.subheader('Covered people found, by race (out of 100)')
+race = view[(view['state'] == 'All') & (view['race'] != 'All')].copy()
+race['where'] = race['test_type'].map({'Same region': f'At home ({built_on})', 'Other region': f'In the {other}'})
+chart = race.pivot(index='race', columns='where', values='found')[[f'At home ({built_on})', f'In the {other}']]
+st.bar_chart(chart, stack=False)
 
-table = race.pivot(index='race', columns='test_type', values=['recall', 'fpr', 'n'])
-table.columns = [f'{a} ({b})' for a, b in table.columns]
-st.dataframe(table.round(3))
+table = race.pivot(index='race', columns='where', values=['found', 'flagged'])
+table.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'}: {b}" for a, b in table.columns]
+st.dataframe(table)
 
-gap_home = race[race['test_type'] == 'Same region']['recall']
-gap_away = race[race['test_type'] == 'Other region']['recall']
-st.write(f"Recall gap between groups: {gap_home.max() - gap_home.min():.3f} at home, "
-         f"{gap_away.max() - gap_away.min():.3f} in the {other}.")
-
-# by state
-st.subheader('State by state in the ' + other)
+st.subheader(f'State by state in the {other}: covered people found (out of 100)')
 states = view[(view['test_type'] == 'Other region') & (view['state'] != 'All')]
-state_table = states.pivot(index='state', columns='race', values='recall')
-state_table['Black minus White'] = state_table['Black'] - state_table['White']
+state_table = states.pivot(index='state', columns='race', values='found')
 state_table['Expanded Medicaid'] = states.groupby('state')['expanded'].first().map({1: 'Yes', 0: 'No'})
-st.dataframe(state_table.round(3))
-st.bar_chart(state_table['All'])
+st.dataframe(state_table)
 
-st.caption('Data: American Community Survey 2018 through the Folktables package. '
-           'Race is not a model input; it is only used to check results.')
+# tool choice
+if os.path.exists('tool_choice_results.csv'):
+    choice = pd.read_csv('tool_choice_results.csv')
+    choice['found'] = (choice['recall'] * 100).round(0)
+    choice['flagged'] = (choice['fpr'] * 100).round(0)
+    choice['right'] = (choice['accuracy'] * 100).round(0)
+
+    st.header('2. A Southern agency choosing a tool')
+    st.write('Each agency can use its own tool, borrow one from a neighbor with different Medicaid rules, '
+             'or borrow the Northern tool. All three are checked on the same families from that agency.')
+    agency = st.selectbox('Agency', ['GA+AL (not expanded)', 'KY+LA (expanded)'])
+    order = ['Own tool', 'Neighbor tool', 'Northern tool']
+    pick = choice[choice['agency'] == agency]
+
+    summary = pick[pick['race'] == 'All'].set_index('option').loc[order]
+    summary = summary[['right', 'found', 'flagged']]
+    summary.columns = ['Right overall (of 100)', 'Covered people found (of 100)', 'Flagged by mistake (of 100)']
+    st.dataframe(summary)
+    st.bar_chart(summary[['Covered people found (of 100)', 'Flagged by mistake (of 100)']], stack=False)
+
+    st.subheader('By race')
+    races = pick[pick['race'] != 'All'].pivot(index='option', columns='race', values=['found', 'flagged']).loc[order]
+    races.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'}: {b}" for a, b in races.columns]
+    st.dataframe(races)
+
+st.caption('Data: 2018 American Community Survey through the Folktables package. Race is not given to the tools; '
+           'it is only used to check results. These results show patterns, not proof of what causes them.')
