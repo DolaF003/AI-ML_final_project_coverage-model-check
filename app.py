@@ -15,8 +15,8 @@ st.title('Can a coverage prediction tool be reused in another region?')
 st.write('These tools guess whether a low-income adult (under 65, earning $30,000 or less) has public '
          'health coverage like Medicaid. Agencies use tools like this to decide who to contact. '
          'This page shows what happens when a tool built in one region is used somewhere else.')
-st.caption('"Found" = of every 100 people who really have coverage, how many the tool caught. '
-           '"Flagged by mistake" = of every 100 people without coverage, how many the tool wrongly marked as covered.')
+st.caption('"Found" = the share of people who really have coverage that the tool caught. '
+           '"Flagged by mistake" = the share of people without coverage that the tool wrongly marked as covered.')
 
 st.sidebar.header('Settings')
 built_on = st.sidebar.selectbox('Tool built on data from', ['North', 'South'])
@@ -34,24 +34,24 @@ away = overall.loc['Other region']
 
 st.header(f'1. Built in the {built_on}, used in the {other}')
 c1, c2, c3 = st.columns(3)
-c1.metric(f'Right overall in the {other}', f"{away['accuracy'] * 100:.0f} of 100",
-          f"{(away['accuracy'] - home['accuracy']) * 100:+.0f} vs home", delta_color='off')
-c2.metric(f'Covered people found in the {other}', f"{away['found']:.0f} of 100",
-          f"{away['found'] - home['found']:+.0f} vs home")
-c3.metric(f'Flagged by mistake in the {other}', f"{away['flagged']:.0f} of 100",
-          f"{away['flagged'] - home['flagged']:+.0f} vs home", delta_color='inverse')
+c1.metric(f'Right overall in the {other}', f"{away['accuracy'] * 100:.0f}%",
+          f"{int(round((away['accuracy'] - home['accuracy']) * 100)):+d} points vs home", delta_color='off')
+c2.metric(f'Covered people found in the {other}', f"{away['found']:.0f}%",
+          f"{int(round(away['found'] - home['found'])):+d} points vs home")
+c3.metric(f'Flagged by mistake in the {other}', f"{away['flagged']:.0f}%",
+          f"{int(round(away['flagged'] - home['flagged'])):+d} points vs home", delta_color='inverse')
 
-st.subheader('Covered people found, by race (out of 100)')
+st.subheader("Who's likely to get missed: covered people found, by race (%)")
 race = view[(view['state'] == 'All') & (view['race'] != 'All')].copy()
 race['where'] = race['test_type'].map({'Same region': f'At home ({built_on})', 'Other region': f'In the {other}'})
 chart = race.pivot(index='race', columns='where', values='found')[[f'At home ({built_on})', f'In the {other}']]
 st.bar_chart(chart, stack=False)
 
 table = race.pivot(index='race', columns='where', values=['found', 'flagged'])
-table.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'}: {b}" for a, b in table.columns]
+table.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'} (%): {b}" for a, b in table.columns]
 st.dataframe(table)
 
-st.subheader(f'State by state in the {other}: covered people found (out of 100)')
+st.subheader(f'State by state in the {other}: covered people found (%)')
 states = view[(view['test_type'] == 'Other region') & (view['state'] != 'All')]
 state_table = states.pivot(index='state', columns='race', values='found')
 state_table['Expanded Medicaid'] = states.groupby('state')['expanded'].first().map({1: 'Yes', 0: 'No'})
@@ -66,21 +66,22 @@ if os.path.exists('tool_choice_results.csv'):
 
     st.header('2. A Southern agency choosing a tool')
     st.write('Each agency can use its own tool, borrow one from a neighbor with different Medicaid rules, '
-             'or borrow the Northern tool. All three are checked on the same families from that agency.')
+             'or borrow the Northern tool. All three are checked on the same families from that agency. '
+             'In these results, matching Medicaid rules seemed to matter more than distance.')
     agency = st.selectbox('Agency', ['GA+AL (not expanded)', 'KY+LA (expanded)'])
     order = ['Own tool', 'Neighbor tool', 'Northern tool']
     pick = choice[choice['agency'] == agency]
 
     summary = pick[pick['race'] == 'All'].set_index('option').loc[order]
     summary = summary[['right', 'found', 'flagged']]
-    summary.columns = ['Right overall (of 100)', 'Covered people found (of 100)', 'Flagged by mistake (of 100)']
+    summary.columns = ['Right overall (%)', 'Covered people found (%)', 'Flagged by mistake (%)']
     st.dataframe(summary)
-    st.bar_chart(summary[['Covered people found (of 100)', 'Flagged by mistake (of 100)']], stack=False)
+    st.bar_chart(summary[['Covered people found (%)', 'Flagged by mistake (%)']], stack=False)
 
     st.subheader('By race')
     races = pick[pick['race'] != 'All'].pivot(index='option', columns='race', values=['found', 'flagged']).loc[order]
-    races.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'}: {b}" for a, b in races.columns]
+    races.columns = [f"{'Found' if a == 'found' else 'Flagged by mistake'} (%): {b}" for a, b in races.columns]
     st.dataframe(races)
 
 st.caption('Data: 2018 American Community Survey through the Folktables package. Race is not given to the tools; '
-           'it is only used to check results. These results show patterns, not proof of what causes them.')
+           'it is only used to check results. These results show patterns and may not explain what causes them.')
